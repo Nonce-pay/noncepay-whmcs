@@ -54,7 +54,7 @@ NoncePay when the first link is created.
    a second click reuses the same link; a new one is created only when the balance changes or the link is about to
    expire.
 3. The customer picks a coin and pays. Each payment is forwarded to your wallet as soon as it confirms, minus the
-   NoncePay fee (1.25%, lower with volume) and the network cost.
+   NoncePay fee (1%, lower with volume) and the network cost.
 4. Once the confirmed payments cover the invoice, NoncePay sends a signed callback. The module verifies its
    `x-ca-signature` (RSA-SHA256) against the NoncePay public key, checks the link and the amount against what it
    stored, and records the payment with `addInvoicePayment`. The transaction id is the link id, so a repeated callback
