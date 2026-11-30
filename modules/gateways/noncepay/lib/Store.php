@@ -3,9 +3,10 @@
 namespace NoncePay\Whmcs;
 
 /**
- * Persistence for the links created per invoice and the cached public key.
+ * Persistence for the checkouts created per invoice and the cached public key.
  *
- * A link row: invoice_id, link_id, payment_url, success_token, amount, currency, tolerance,
+ * link_id is the API v2 checkout id (chk_…), or the uuid of a v1 link created before the module used API v2.
+ * A row: invoice_id, link_id, payment_url, success_token, amount, currency, tolerance,
  * invoice_amount, invoice_currency, expires_at, status (open, paid), created_at, paid_at.
  */
 interface Store

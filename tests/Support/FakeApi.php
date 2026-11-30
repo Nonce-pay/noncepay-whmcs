@@ -5,12 +5,14 @@ namespace NoncePay\Whmcs\Tests\Support;
 use NoncePay\Whmcs\Api;
 
 /**
- * A transport answering NoncePay routes from canned responses, recording every URL called.
+ * A transport answering NoncePay routes from canned responses, recording every URL called and every body sent.
  */
 final class FakeApi
 {
     /** @var string[] */
     public $calls = [];
+    /** @var array<int,array{method:string,body:?string}> */
+    public $requests = [];
     /** @var array<string,array{0:int,1:string}> path prefix => response */
     public $responses = [];
     /** @var int */
@@ -18,41 +20,50 @@ final class FakeApi
 
     public function api(): Api
     {
-        return new Api('https://api.test', function (string $url) {
+        return new Api('https://api.test', function (string $url, string $method = 'GET', ?string $body = null) {
             $this->calls[] = $url;
+            $this->requests[] = ['method' => $method, 'body' => $body];
             $path = (string) parse_url($url, PHP_URL_PATH);
             foreach ($this->responses as $prefix => $response) {
                 if (strpos($path, $prefix) === 0) {
                     return $response;
                 }
             }
-            if ($path === '/link/create/') {
+            if ($path === '/v2/checkouts' && $method === 'POST') {
                 $this->created++;
-                $id = sprintf('00000000-0000-4000-8000-%012d', $this->created);
-                return [200, json_encode([
-                    'status' => 'success',
-                    'link_id' => $id,
-                    'payment_url' => 'https://noncepay.app/pay/?id=' . $id,
+                $uuid = sprintf('00000000-0000-4000-8000-%012d', $this->created);
+                return [201, json_encode([
+                    'object' => 'checkout',
+                    'id' => sprintf('chk_%022d', $this->created),
+                    'url' => 'https://checkout.noncepay.app/?id=' . $uuid,
                     'success_token' => 'token-' . $this->created,
+                    'status' => 'open',
                 ])];
+            }
+            if (strpos($path, '/v2/checkouts/') === 0) {
+                return [200, json_encode(['object' => 'checkout', 'status' => 'open'])];
             }
             if (strpos($path, '/link/') === 0) {
                 return [200, json_encode(['status' => 'success', 'link_status' => 'open'])];
             }
-            return [404, json_encode(['status' => 'error', 'error' => 'not found'])];
+            return [404, json_encode(['error' => ['code' => 'not_found', 'message' => 'Resource not found', 'param' => null]])];
         });
     }
 
-    public function query(int $index): array
+    /** The JSON body of the request at $index. */
+    public function body(int $index): array
     {
-        parse_str((string) parse_url($this->calls[$index], PHP_URL_QUERY), $query);
-        return $query;
+        return json_decode((string) $this->requests[$index]['body'], true);
     }
 
-    public function count(string $path): int
+    public function count(string $path, string $method = 'POST'): int
     {
-        return count(array_filter($this->calls, function ($url) use ($path) {
-            return parse_url($url, PHP_URL_PATH) === $path;
-        }));
+        $count = 0;
+        foreach ($this->calls as $i => $url) {
+            if (parse_url($url, PHP_URL_PATH) === $path && $this->requests[$i]['method'] === $method) {
+                $count++;
+            }
+        }
+        return $count;
     }
 }

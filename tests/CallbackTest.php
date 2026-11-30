@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 final class CallbackTest extends TestCase
 {
     const LINK = '3f6c2a1e-8b4d-4c7a-9e21-5d0f7b9a6c13';
+    const CHECKOUT = 'chk_2pX7mK9qL4nR1vT8wB5sY3';
+    const NOW = 1700000100;
 
     /** @var MemoryStore */
     private $store;
@@ -64,9 +66,9 @@ final class CallbackTest extends TestCase
     private function handle(string $body, ?string $signature = null, array $query = ['invoice_id' => '42']): array
     {
         $api = new Api('https://api.test', function () {
-            return [200, json_encode(['status' => 'success', 'pubkey' => PublicKeyTest::pem()])];
+            return [200, json_encode(['object' => 'public_key', 'pem' => PublicKeyTest::pem()])];
         });
-        $callback = new Callback($this->store, $this->whmcs, new PublicKey($api, $this->store, ''), 1700000100);
+        $callback = new Callback($this->store, $this->whmcs, new PublicKey($api, $this->store, ''), self::NOW);
         return $callback->handle($body, $signature ?? PublicKeyTest::sign($body), $query);
     }
 
@@ -168,5 +170,133 @@ final class CallbackTest extends TestCase
         $this->whmcs->refusePayment = false;
         $this->assertSame([200, '*ok*'], $this->handle($this->paid()));
         $this->assertCount(1, $this->whmcs->payments);
+    }
+
+    private function checkout(): void
+    {
+        $this->store->insertLink($this->row([
+            'link_id' => self::CHECKOUT,
+            'payment_url' => 'https://checkout.noncepay.app/?id=5b0f6a2c-1d3e-4f5a-8b7c-9d0e1f2a3b4c',
+        ]));
+    }
+
+    private function event(string $type = 'checkout.paid', array $data = [], string $id = 'evt_7tR2kM9pQ4xL1nV8wC5bZ3'): string
+    {
+        $base = strpos($type, 'checkout.') === 0
+            ? ['object' => 'checkout', 'id' => self::CHECKOUT, 'type' => 'payment', 'status' => 'paid', 'amount' => '49.90',
+                'currency' => 'usd', 'amount_paid' => '49.90', 'amount_due' => '0.00', 'metadata' => ['invoice_id' => '42']]
+            : ['object' => 'payment', 'id' => 'pay_8hQ2nV5kW1xC7mB3pL9rT4', 'address_id' => 'addr_4vJ9kQ2mXnL8pR7sT1wY3z',
+                'checkout_id' => self::CHECKOUT, 'status' => 'forwarded', 'asset' => 'usdt', 'network' => 'tron', 'amount' => '49.97',
+                'metadata' => ['invoice_id' => '42']];
+        return json_encode(['object' => 'event', 'id' => $id, 'type' => $type, 'created_at' => '2023-11-14T22:15:00Z',
+            'data' => array_merge($base, $data)]);
+    }
+
+    private function signature(string $body, int $t = self::NOW): string
+    {
+        return 't=' . $t . ',v1=' . PublicKeyTest::sign($t . '.' . $body);
+    }
+
+    private function handleEvent(string $body, ?string $signature = null): array
+    {
+        $api = new Api('https://api.test', function () {
+            return [200, json_encode(['object' => 'public_key', 'pem' => PublicKeyTest::pem()])];
+        });
+        $callback = new Callback($this->store, $this->whmcs, new PublicKey($api, $this->store, ''), self::NOW);
+        return $callback->handleEvent($body, $signature ?? $this->signature($body), ['invoice_id' => '42']);
+    }
+
+    public function testRecordsTheCheckoutPaidEvent(): void
+    {
+        $this->checkout();
+        $this->assertSame([200, 'OK'], $this->handleEvent($this->event()));
+        $this->assertSame([['invoice_id' => 42, 'transid' => self::CHECKOUT, 'amount' => '49.9']], $this->whmcs->payments);
+        $this->assertSame('paid', $this->store->links[1]['status']);
+        $this->assertSame('open', $this->store->links[0]['status'], 'the v1 link of the invoice is untouched');
+        $this->assertSame('Success', $this->whmcs->lastStatus());
+    }
+
+    public function testRejectsAMissingTamperedForeignOrStaleEventSignature(): void
+    {
+        $this->checkout();
+        $body = $this->event();
+        $tampered = str_replace('"amount_paid":"49.90"', '"amount_paid":"99.90"', $body);
+        $foreign = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_sign(self::NOW . '.' . $body, $raw, $foreign, OPENSSL_ALGO_SHA256);
+        $reserialized = json_encode(json_decode($body, true), JSON_PRETTY_PRINT);
+
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($body, ''));
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($tampered, $this->signature($body)));
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($body, 't=' . self::NOW . ',v1=' . base64_encode($raw)));
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($reserialized, $this->signature($body)));
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($body, $this->signature($body, self::NOW - 301)));
+        $this->assertSame([401, 'Bad signature'], $this->handleEvent($body, 'v1=' . PublicKeyTest::sign($body)));
+        $this->assertSame([], $this->whmcs->payments);
+        $this->assertSame(['missing', 'invalid', 'invalid', 'invalid', 'stale', 'invalid'], array_map(function ($log) {
+            return $log['data']['signature'];
+        }, $this->whmcs->logs));
+    }
+
+    public function testRecordsAReplayedOrResentEventOnce(): void
+    {
+        $this->checkout();
+        $body = $this->event();
+        $this->handleEvent($body);
+        $this->whmcs->invoices[42]['status'] = 'Unpaid';
+        $this->assertSame([200, 'OK'], $this->handleEvent($body));
+        $this->assertSame([200, 'OK'], $this->handleEvent($body, $this->signature($body, self::NOW - 60)));
+        $this->assertSame([200, 'OK'], $this->handleEvent($this->event('checkout.paid', [], 'evt_other')));
+        $this->assertCount(1, $this->whmcs->payments);
+        $this->assertSame('Duplicate, already recorded', $this->whmcs->lastStatus());
+    }
+
+    public function testLogsPaymentAndExpiredEventsWithoutRecording(): void
+    {
+        $this->checkout();
+        foreach (['payment.detected', 'payment.forwarded', 'payment.below_minimum', 'checkout.expired'] as $type) {
+            $this->assertSame([200, 'OK'], $this->handleEvent($this->event($type)));
+            $this->assertSame('Event ' . $type, $this->whmcs->lastStatus());
+        }
+        $this->assertSame([], $this->whmcs->payments);
+        $this->assertSame('open', $this->store->links[1]['status']);
+    }
+
+    public function testRefusesAnEventOfAnUnknownCheckout(): void
+    {
+        $this->checkout();
+        $this->assertSame([400, 'Unknown checkout'], $this->handleEvent($this->event('checkout.paid', ['id' => 'chk_0000000000000000000009'])));
+        $this->assertSame([400, 'Unknown checkout'], $this->handleEvent($this->event('payment.forwarded', ['checkout_id' => null])));
+        $this->assertSame([400, 'Unknown checkout'], $this->handleEvent($this->event('checkout.paid', ['id' => self::LINK])));
+        $this->assertSame([], $this->whmcs->payments);
+    }
+
+    public function testRecordsNothingWhenTheCheckoutIsNotCovered(): void
+    {
+        $this->checkout();
+        $this->assertSame([200, 'OK'], $this->handleEvent($this->event('checkout.paid', ['amount_paid' => '49.65'])));
+        $this->handleEvent($this->event('checkout.paid', ['amount' => '4.99', 'amount_paid' => '4.99']));
+        $this->handleEvent($this->event('checkout.paid', ['amount_paid' => null]));
+        $this->assertSame([], $this->whmcs->payments);
+        $this->assertSame('Amount mismatch, review manually', $this->whmcs->lastStatus());
+
+        $this->handleEvent($this->event('checkout.paid', ['amount_paid' => '60.12']));
+        $this->assertSame('60.12', $this->whmcs->payments[0]['amount']);
+    }
+
+    public function testAsksForARetryOfAnEventWhenWhmcsRefuses(): void
+    {
+        $this->checkout();
+        $this->whmcs->refusePayment = true;
+        $this->assertSame(503, $this->handleEvent($this->event())[0]);
+        $this->whmcs->refusePayment = false;
+        $this->assertSame([200, 'OK'], $this->handleEvent($this->event()));
+        $this->assertCount(1, $this->whmcs->payments);
+    }
+
+    public function testAV1CallbackStillPaysALinkCreatedBeforeApiV2(): void
+    {
+        $this->checkout();
+        $this->assertSame([200, '*ok*'], $this->handle($this->paid()));
+        $this->assertSame(self::LINK, $this->whmcs->payments[0]['transid']);
     }
 }

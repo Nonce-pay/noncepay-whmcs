@@ -20,6 +20,11 @@ final class SettingsTest extends TestCase
         $this->assertSame([], $s->errors);
         $this->assertSame(['evm', 'tron', 'btc'], array_keys($s->wallets));
         $this->assertSame('trc20/usdt,bep20/usdt,btc', $s->coins);
+        $this->assertSame([
+            ['asset' => 'usdt', 'network' => 'tron'],
+            ['asset' => 'usdt', 'network' => 'bsc'],
+            ['asset' => 'btc', 'network' => 'bitcoin'],
+        ], $s->assets);
         $this->assertSame('Acme Hosting', $s->merchantName);
         $this->assertSame('0.5', $s->tolerance);
         $this->assertSame('https://api.noncepay.app', $s->apiBase);
@@ -37,6 +42,23 @@ final class SettingsTest extends TestCase
         ]);
         $this->assertCount(5, $s->errors);
         $this->assertSame(['sol'], array_keys($s->wallets));
+    }
+
+    public function testMapsTheStoredV1TickersToV2Assets(): void
+    {
+        $s = Settings::fromParams(['address_evm' => '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', 'coins' => 'eth,erc20/usdc,avax-c/usdc.e,trx,sol/sol,doge']);
+        $this->assertSame([], $s->errors);
+        $this->assertSame([
+            ['asset' => 'eth', 'network' => 'ethereum'],
+            ['asset' => 'usdc', 'network' => 'ethereum'],
+            ['asset' => 'usdc.e', 'network' => 'avalanche'],
+            ['asset' => 'trx', 'network' => 'tron'],
+            ['asset' => 'sol', 'network' => 'solana'],
+            ['asset' => 'doge', 'network' => 'dogecoin'],
+        ], $s->assets);
+
+        $s = Settings::fromParams(['address_evm' => '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266', 'coins' => 'usdt,ton/usdt']);
+        $this->assertSame(['Unknown coin "usdt" in Coins offered.', 'Unknown coin "ton/usdt" in Coins offered.'], $s->errors);
     }
 
     public function testRequiresAWalletAndAllowsHttpOnlyInTestMode(): void
