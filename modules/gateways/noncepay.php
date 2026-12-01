@@ -1,6 +1,6 @@
 <?php
 /**
- * NoncePay for WHMCS: non-custodial crypto payments through NoncePay payment links.
+ * NoncePay for WHMCS: non-custodial crypto payments through NoncePay checkouts (API v2).
  *
  * @see https://noncepay.app/docs/guides/whmcs/
  * @license MIT
@@ -89,7 +89,7 @@ function noncepay_config()
             'Type' => 'textarea',
             'Rows' => '4',
             'Cols' => '60',
-            'Description' => 'Optional. The PEM key from /pubkey/ that signs callbacks. Empty fetches and caches it automatically.',
+            'Description' => 'Optional. The PEM key from /v2/public-key that signs callbacks. Empty fetches and caches it automatically.',
         ],
         'test_mode' => [
             'FriendlyName' => 'Test mode',

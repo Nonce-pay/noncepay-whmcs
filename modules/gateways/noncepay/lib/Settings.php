@@ -22,10 +22,22 @@ final class Settings
 
     const MAX_MERCHANT_NAME = 64;
 
+    // The v1 ticker path of each asset (app/tickers/config.ts): "trc20/usdt" is usdt on tron.
+    const NATIVE = [
+        'eth' => 'ethereum', 'trx' => 'tron', 'btc' => 'bitcoin', 'ltc' => 'litecoin', 'bch' => 'bitcoincash',
+        'doge' => 'dogecoin',
+    ];
+    const PREFIXES = [
+        'erc20' => 'ethereum', 'bep20' => 'bsc', 'polygon' => 'polygon', 'base' => 'base', 'arbitrum' => 'arbitrum',
+        'optimism' => 'optimism', 'avax-c' => 'avalanche', 'trc20' => 'tron', 'sol' => 'solana',
+    ];
+
     /** @var array<string,string> family => wallet */
     public $wallets = [];
     /** @var string Comma-separated ticker paths, empty for every coin of the wallets given. */
     public $coins = '';
+    /** @var array<int,array{asset:string,network:string}> The coins as API v2 assets, empty for every coin. */
+    public $assets = [];
     /** @var string */
     public $merchantName = '';
     /** @var string */
@@ -62,10 +74,18 @@ final class Settings
         }
 
         $coins = strtolower(preg_replace('/\s+/', '', (string) ($params['coins'] ?? '')));
-        if ($coins !== '' && !preg_match('/^[a-z0-9]+(\/[a-z0-9.]+)?(,[a-z0-9]+(\/[a-z0-9.]+)?)*$/', $coins)) {
+        if ($coins !== '' && !preg_match('/^[a-z0-9-]+(\/[a-z0-9.]+)?(,[a-z0-9-]+(\/[a-z0-9.]+)?)*$/', $coins)) {
             $s->errors[] = 'Coins must be a comma-separated list of tickers such as trc20/usdt,bep20/usdt.';
         } else {
             $s->coins = $coins;
+            foreach ($coins === '' ? [] : explode(',', $coins) as $ticker) {
+                $asset = self::asset($ticker);
+                if ($asset === null) {
+                    $s->errors[] = sprintf('Unknown coin "%s" in Coins offered.', $ticker);
+                    continue;
+                }
+                $s->assets[] = $asset;
+            }
         }
 
         $name = trim((string) ($params['merchant_name'] ?? ''));
@@ -114,6 +134,16 @@ final class Settings
     public static function currencySupported(string $code): bool
     {
         return in_array(strtoupper($code), self::FIAT, true);
+    }
+
+    /** @return array{asset:string,network:string}|null */
+    public static function asset(string $ticker): ?array
+    {
+        $parts = explode('/', $ticker);
+        if (count($parts) === 1) {
+            return isset(self::NATIVE[$ticker]) ? ['asset' => $ticker, 'network' => self::NATIVE[$ticker]] : null;
+        }
+        return isset(self::PREFIXES[$parts[0]]) ? ['asset' => $parts[1], 'network' => self::PREFIXES[$parts[0]]] : null;
     }
 
     public static function walletLooksValid(string $family, string $wallet): bool

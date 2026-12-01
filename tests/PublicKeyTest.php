@@ -34,7 +34,7 @@ final class PublicKeyTest extends TestCase
     {
         $api = new Api('https://api.test', function () {
             $this->fetches++;
-            return $this->down ? [0, 'timeout'] : [200, json_encode(['status' => 'success', 'pubkey' => $this->served])];
+            return $this->down ? [0, 'timeout'] : [200, json_encode(['object' => 'public_key', 'pem' => $this->served])];
         });
         return new PublicKey($api, $store, $pinned, function () {
             return $this->now;

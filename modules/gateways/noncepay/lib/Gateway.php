@@ -3,7 +3,7 @@
 namespace NoncePay\Whmcs;
 
 /**
- * The invoice side: the "Pay with crypto" button, the payment link behind it, and the notice
+ * The invoice side: the "Pay with crypto" button, the NoncePay checkout behind it, and the notice
  * shown when the customer comes back from the payment page.
  */
 final class Gateway
@@ -47,7 +47,9 @@ final class Gateway
     {
         $invoiceId = (int) $this->params['invoiceid'];
 
-        $linkId = is_string($query['link_id'] ?? null) ? $query['link_id'] : '';
+        // A checkout comes back with checkout_id (stored as its link id) beside the link_id of v1 links.
+        $linkId = is_string($query['checkout_id'] ?? null) && $query['checkout_id'] !== '' ? $query['checkout_id']
+            : (is_string($query['link_id'] ?? null) ? $query['link_id'] : '');
         $token = is_string($query['success_token'] ?? null) ? $query['success_token'] : '';
         if ($linkId !== '' && $token !== '') {
             $row = $this->store->findLink($linkId);
@@ -78,7 +80,8 @@ final class Gateway
     }
 
     /**
-     * The payment page of the invoice's open link for its current balance, created when there is none.
+     * The payment page of the invoice's open checkout for its current balance, created when there is none.
+     * A link created before the module used API v2 is still reused while open.
      *
      * @throws ApiException
      */
@@ -93,8 +96,9 @@ final class Gateway
 
         $row = $this->store->reusableLink($invoiceId, $amount, $currency, $this->now + self::REUSE_MARGIN);
         if ($row) {
+            $id = (string) $row['link_id'];
             try {
-                $status = $this->api->linkStatus((string) $row['link_id']);
+                $status = strpos($id, 'chk_') === 0 ? $this->api->checkoutStatus($id) : $this->api->linkStatus($id);
             } catch (ApiException $e) {
                 $status = 'open';
             }
@@ -108,12 +112,12 @@ final class Gateway
             throw new ApiException('Invoice ' . $invoiceId . ' not found');
         }
         $expiresAt = $this->now + self::LINK_DAYS * 86400;
-        $link = $this->api->createLink($this->linkQuery($amount, $currency, $expiresAt));
+        $checkout = $this->api->createCheckout($this->checkoutBody($amount, $currency, $expiresAt));
         $this->store->insertLink([
             'invoice_id' => $invoiceId,
-            'link_id' => $link['link_id'],
-            'payment_url' => $link['payment_url'],
-            'success_token' => $link['success_token'],
+            'link_id' => $checkout['id'],
+            'payment_url' => $checkout['url'],
+            'success_token' => $checkout['success_token'],
             'amount' => $amount,
             'currency' => $currency,
             'tolerance' => $this->settings->tolerance,
@@ -123,42 +127,57 @@ final class Gateway
             'status' => 'open',
             'created_at' => $this->now,
         ]);
-        return $link['payment_url'];
+        return $checkout['url'];
     }
 
-    public function linkQuery(string $amount, string $currency, int $expiresAt): array
+    /** The POST /v2/checkouts body. */
+    public function checkoutBody(string $amount, string $currency, int $expiresAt): array
     {
         $invoiceId = (int) $this->params['invoiceid'];
         $number = trim((string) ($this->params['invoicenum'] ?? ''));
-        $query = [
-            'kind' => 'payment',
-            'value' => $amount,
+        $body = [
+            'type' => 'payment',
+            'amount' => $amount,
             'currency' => strtolower($currency),
+            'wallets' => array_map([self::class, 'destination'], $this->settings->wallets),
         ];
-        foreach ($this->settings->wallets as $family => $wallet) {
-            $query['address_' . $family] = $wallet;
+        if ($this->settings->assets) {
+            $body['assets'] = $this->settings->assets;
         }
-        if ($this->settings->coins !== '') {
-            $query['coins'] = $this->settings->coins;
-        }
-        $query['callback'] = $this->callbackUrl();
-        $query['json'] = 1;
-        $query['redirect_url'] = (string) $this->params['returnurl'];
-        $query['item_description'] = Settings::truncate(
+        $body['webhook_url'] = $this->callbackUrl();
+        $body['redirect_url'] = (string) $this->params['returnurl'];
+        $body['description'] = Settings::truncate(
             $this->lang->get('invoice', $number !== '' ? $number : (string) $invoiceId),
             self::MAX_DESCRIPTION
         );
         if ($this->settings->merchantName !== '') {
-            $query['merchant_name'] = $this->settings->merchantName;
+            $body['merchant_name'] = $this->settings->merchantName;
         }
         if ($this->settings->logoUrl !== '') {
-            $query['logo_url'] = $this->settings->logoUrl;
+            $body['logo_url'] = $this->settings->logoUrl;
         }
-        $query['expire_at'] = $expiresAt;
+        $body['expires_at'] = gmdate('Y-m-d\TH:i:s\Z', $expiresAt);
         if (!Decimal::isZero($this->settings->tolerance)) {
-            $query['tolerance'] = $this->settings->tolerance;
+            $body['tolerance_percent'] = $this->settings->tolerance;
         }
-        return $query;
+        $body['metadata'] = ['invoice_id' => (string) $invoiceId];
+        return $body;
+    }
+
+    /**
+     * A wallet setting as a v2 destination: the address, or the split "0.7@addrA|0.3@addrB" as a list.
+     *
+     * @return string|array<int,array{address:string,share:string}>
+     */
+    private static function destination(string $wallet)
+    {
+        if (strpos($wallet, '@') === false) {
+            return $wallet;
+        }
+        return array_map(function ($output) {
+            $parts = explode('@', $output);
+            return ['address' => (string) end($parts), 'share' => count($parts) === 2 ? (string) Decimal::parse($parts[0]) : ''];
+        }, explode('|', $wallet));
     }
 
     public function callbackUrl(): string

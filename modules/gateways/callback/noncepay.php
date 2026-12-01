@@ -1,6 +1,7 @@
 <?php
 /**
- * NoncePay callback: verifies x-ca-signature and records the payment of a paid link.
+ * NoncePay callback: records the payment of a paid checkout from its signed API v2 event (NoncePay-Signature),
+ * or of a paid link created before API v2 from its v1 callback (x-ca-signature).
  *
  * @license MIT
  */
@@ -38,8 +39,13 @@ $callback = new Callback(
     time()
 );
 
-$signature = isset($_SERVER['HTTP_X_CA_SIGNATURE']) ? (string) $_SERVER['HTTP_X_CA_SIGNATURE'] : '';
-list($status, $body) = $callback->handle((string) file_get_contents('php://input'), $signature, $_GET);
+$raw = (string) file_get_contents('php://input');
+if (isset($_SERVER['HTTP_NONCEPAY_SIGNATURE'])) {
+    list($status, $body) = $callback->handleEvent($raw, (string) $_SERVER['HTTP_NONCEPAY_SIGNATURE'], $_GET);
+} else {
+    $signature = isset($_SERVER['HTTP_X_CA_SIGNATURE']) ? (string) $_SERVER['HTTP_X_CA_SIGNATURE'] : '';
+    list($status, $body) = $callback->handle($raw, $signature, $_GET);
+}
 
 http_response_code($status);
 echo $body;
